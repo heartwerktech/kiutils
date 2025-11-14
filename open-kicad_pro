@@ -300,7 +300,7 @@ def main():
     prl_file = project_dir / f"{project_name}.kicad_prl"
     
     if configure_project_files(prl_file, project_name, project_dir):
-        print("Configured project file to open schematic and layout windows.", file=sys.stderr)
+        print("Configured project.", file=sys.stderr)
     
     # Find KiCad executable
     kicad_path = find_kicad_executable()
@@ -309,7 +309,6 @@ def main():
         print("Please ensure KiCad is installed or add it to your PATH.", file=sys.stderr)
         sys.exit(1)
     
-    print("Launching KiCad...", file=sys.stderr)
     try:
         # Open the project file - KiCad will read .kicad_prl to determine which windows to open
         subprocess.Popen([kicad_path, str(project_file)])
