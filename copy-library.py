@@ -797,7 +797,10 @@ Examples:
   # List contents of source library
   ./copy-library.py ~/dev/pcb/bay-pcb/parts -l
 
-  # Copy specific symbol and its related footprints and 3D models
+  # Copy specific symbol and its related footprints and 3D models (positional)
+  ./copy-library.py ~/dev/pcb/bay-pcb/parts Barrel_Jack_DC050-T
+
+  # Copy specific symbol using --symbol flag
   ./copy-library.py ~/dev/pcb/bay-pcb/parts --symbol Barrel_Jack_DC050-T
 
   # Copy multiple specific symbols
@@ -813,6 +816,8 @@ Examples:
     
     parser.add_argument('source_dir', nargs='?',
                        help='Source directory or .kicad_sym file path')
+    parser.add_argument('symbol_name', nargs='?',
+                       help='Symbol name to copy (alternative to --symbol flag)')
     parser.add_argument('--source-dir', '-s', dest='source_dir_alt',
                        help='Source directory or .kicad_sym file path (alternative)')
     parser.add_argument('--target-dir', '-t',
@@ -836,6 +841,15 @@ Examples:
     source_dir = args.source_dir or args.source_dir_alt
     if not source_dir:
         parser.error('source_dir is required (as positional argument or --source-dir)')
+    
+    # Determine symbols to copy: positional symbol_name takes precedence over --symbol flags
+    if args.symbol_name:
+        symbols_to_copy = [args.symbol_name]
+        # If --symbol flags are also provided, combine them
+        if args.symbols_to_copy:
+            symbols_to_copy.extend(args.symbols_to_copy)
+    else:
+        symbols_to_copy = args.symbols_to_copy
     
     # Handle list mode
     if args.list:
@@ -865,23 +879,23 @@ Examples:
     all_3d_paths = []
     
     # Handle specific symbol copying
-    if args.symbols_to_copy:
+    if symbols_to_copy:
         if not symbol_file:
             print("Error: Symbol library not found. Cannot copy specific symbols.")
             sys.exit(1)
         
-        print(f"\n=== Copying Specific Symbols: {', '.join(args.symbols_to_copy)} ===")
+        print(f"\n=== Copying Specific Symbols: {', '.join(symbols_to_copy)} ===")
         
         # Get all symbols (including ones that might already exist) to find footprints
         all_symbols = parse_symbol_library(symbol_file)
-        requested_symbols = [(name, text) for name, text in all_symbols if name in args.symbols_to_copy]
+        requested_symbols = [(name, text) for name, text in all_symbols if name in symbols_to_copy]
         
         if not requested_symbols:
             print("Error: None of the specified symbols found in source library.")
             sys.exit(1)
         
         # Copy symbols with library name updates
-        sym_success, copied_symbols = merge_symbols(symbol_file, target_symbol, args.overwrite, args.symbols_to_copy, src_lib_name, dst_lib_name)
+        sym_success, copied_symbols = merge_symbols(symbol_file, target_symbol, args.overwrite, symbols_to_copy, src_lib_name, dst_lib_name)
         # Note: sym_success can be False if all symbols already exist, but we still want to copy footprints
         if sym_success:
             success = True
