@@ -20,6 +20,8 @@ Copies symbols, footprints, and 3D models from source KiCad libraries to destina
 
 
 ## copy-kicad_sch.py
+!! Careful with this one not 100% tested. works usually but careful!
+
 Copies a KiCad schematic sheet from one project to another, properly updating all references:
 - Generates new UUID for the copied sheet
 - Updates all instance paths to reference only the new project
