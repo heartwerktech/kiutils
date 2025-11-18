@@ -9,92 +9,50 @@ import re
 import os
 import shutil
 import argparse
-from pathlib import Path
+import copy
 from typing import List, Tuple, Optional
 
+# Add kiutils submodule to path
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+KIUTILS_PATH = os.path.join(SCRIPT_DIR, 'kiutils', 'src')
+if os.path.exists(KIUTILS_PATH):
+    sys.path.insert(0, KIUTILS_PATH)
 
-def find_matching_paren(text: str, start_pos: int) -> int:
-    """Find the matching closing parenthesis for an opening paren at start_pos."""
-    depth = 0
-    i = start_pos
-    in_string = False
-    escape_next = False
+try:
+    from kiutils.symbol import SymbolLib, Symbol
+    KIUTILS_AVAILABLE = True
+except ImportError as e:
+    print(f"Warning: Could not import kiutils: {e}")
+    print("Falling back to manual parsing (not recommended)")
+    KIUTILS_AVAILABLE = False
+
+
+def parse_symbol_library(file_path: str) -> List[Tuple[str, Symbol]]:
+    """Parse a KiCad symbol library file and extract symbols using kiutils."""
+    if not KIUTILS_AVAILABLE:
+        raise ImportError("kiutils is not available. Cannot parse symbol library.")
     
-    while i < len(text):
-        char = text[i]
-        
-        if escape_next:
-            escape_next = False
-            i += 1
-            continue
-        
-        if char == '\\':
-            escape_next = True
-            i += 1
-            continue
-        
-        if char == '"' and not escape_next:
-            in_string = not in_string
-            i += 1
-            continue
-        
-        if in_string:
-            i += 1
-            continue
-        
-        if char == '(':
-            depth += 1
-        elif char == ')':
-            depth -= 1
-            if depth == 0:
-                return i
-        
-        i += 1
-    
-    return -1
-
-
-def parse_symbol_library(file_path: str) -> List[Tuple[str, str]]:
-    """Parse a KiCad symbol library file and extract symbols."""
     try:
-        with open(file_path, 'r', encoding='utf-8') as f:
-            content = f.read()
-    except (IOError, OSError) as e:
+        lib = SymbolLib.from_file(file_path)
+        # Return list of (entry_name, Symbol) tuples
+        symbols = []
+        for symbol in lib.symbols:
+            # Get the entry name (symbol name without library nickname)
+            entry_name = symbol.entryName
+            symbols.append((entry_name, symbol))
+        return symbols
+    except Exception as e:
         print(f"Error reading symbol library {file_path}: {e}")
         return []
-    
-    symbols = []
-    i = 0
-    
-    while i < len(content):
-        if content[i:i+7] == '(symbol':
-            start_pos = i
-            end_pos = find_matching_paren(content, start_pos)
-            
-            if end_pos > 0:
-                symbol_text = content[start_pos:end_pos+1]
-                symbol_match = re.search(r'\(symbol\s+"([^"]+)"', symbol_text)
-                if symbol_match:
-                    symbol_name = symbol_match.group(1)
-                    symbols.append((symbol_name, symbol_text))
-                i = end_pos + 1
-            else:
-                i += 1
-        else:
-            i += 1
-    
-    return symbols
 
 
-def extract_footprint_references(symbol_text: str) -> List[str]:
+def extract_footprint_references(symbol: Symbol) -> List[str]:
     """Extract footprint references from a symbol definition."""
     footprints = []
-    # Look for (property "Footprint" "...")
-    matches = re.findall(r'\(property\s+"Footprint"\s+"([^"]+)"', symbol_text)
-    for match in matches:
-        if match and match.strip():
-            # Format can be "library:footprint_name" or just "footprint_name"
-            footprint_ref = match.strip()
+    # Look for property with key "Footprint"
+    for prop in symbol.properties:
+        if prop.key == "Footprint" and prop.value:
+            footprint_ref = prop.value.strip()
             if ':' in footprint_ref:
                 # Extract just the footprint name after the colon
                 footprint_ref = footprint_ref.split(':', 1)[1]
@@ -102,36 +60,28 @@ def extract_footprint_references(symbol_text: str) -> List[str]:
     return footprints
 
 
-def update_symbol_footprint_library(symbol_text: str, src_lib_name: str, dst_lib_name: str) -> str:
-    """Update footprint library references in symbol text.
+def update_symbol_footprint_library(symbol: Symbol, src_lib_name: str, dst_lib_name: str) -> Symbol:
+    """Update footprint library references in symbol.
     
     Args:
-        symbol_text: The symbol definition text
+        symbol: The Symbol object
         src_lib_name: Source library name 
         dst_lib_name: Destination library name (e.g., "hw-parts")
     
     Returns:
-        Updated symbol text with footprint library references replaced
+        Updated Symbol object with footprint library references replaced
     """
-    # Pattern to match (property "Footprint" "library:footprint_name")
-    pattern = r'(\(property\s+"Footprint"\s+")([^"]+)(")'
+    # Update footprint properties
+    for prop in symbol.properties:
+        if prop.key == "Footprint" and prop.value:
+            footprint_ref = prop.value.strip()
+            if ':' in footprint_ref:
+                lib_name, footprint_name = footprint_ref.split(':', 1)
+                # Replace source library name with destination library name
+                if lib_name == src_lib_name:
+                    prop.value = f'{dst_lib_name}:{footprint_name}'
     
-    def replace_footprint(match):
-        prefix = match.group(1)
-        footprint_ref = match.group(2)
-        suffix = match.group(3)
-        
-        # Check if footprint reference contains library name
-        if ':' in footprint_ref:
-            lib_name, footprint_name = footprint_ref.split(':', 1)
-            # Replace source library name with destination library name
-            if lib_name == src_lib_name:
-                return f'{prefix}{dst_lib_name}:{footprint_name}{suffix}'
-        
-        return match.group(0)  # Return unchanged if no match
-    
-    updated_text = re.sub(pattern, replace_footprint, symbol_text)
-    return updated_text
+    return symbol
 
 
 def extract_library_name(file_path: str) -> str:
@@ -145,30 +95,26 @@ def extract_library_name(file_path: str) -> str:
     return basename
 
 
-def extract_library_header(file_path: str) -> str:
-    """Extract the header from a KiCad symbol library."""
-    if not os.path.exists(file_path):
-        return 'kicad_symbol_lib\n\t(version 20241209)\n\t(generator "kicad_symbol_editor")\n\t(generator_version "9.0")'
+def get_or_create_library_header(file_path: str) -> Tuple[str, Optional[str]]:
+    """Get library header info (version, generator) from a KiCad symbol library.
+    
+    Returns:
+        Tuple of (version, generator). If file doesn't exist, returns defaults.
+    """
+    if not os.path.exists(file_path) or not KIUTILS_AVAILABLE:
+        from kiutils.misc.config import KIUTILS_CREATE_NEW_VERSION_STR
+        return (KIUTILS_CREATE_NEW_VERSION_STR, "kicad_symbol_editor")
     
     try:
-        with open(file_path, 'r', encoding='utf-8') as f:
-            content = f.read()
-    except (IOError, OSError):
-        return 'kicad_symbol_lib\n\t(version 20241209)\n\t(generator "kicad_symbol_editor")\n\t(generator_version "9.0")'
-    
-    symbol_pos = content.find('(symbol')
-    if symbol_pos > 0:
-        header_part = content[:symbol_pos].strip()
-        if header_part.startswith('('):
-            header_part = header_part[1:].strip()
-        if header_part.startswith('kicad_symbol_lib'):
-            return header_part
-    
-    return 'kicad_symbol_lib\n\t(version 20241209)\n\t(generator "kicad_symbol_editor")\n\t(generator_version "9.0")'
+        lib = SymbolLib.from_file(file_path)
+        return (lib.version, lib.generator)
+    except Exception:
+        from kiutils.misc.config import KIUTILS_CREATE_NEW_VERSION_STR
+        return (KIUTILS_CREATE_NEW_VERSION_STR, "kicad_symbol_editor")
 
 
-def merge_symbols(src_path: str, dst_path: str, overwrite: bool = False, symbol_filter: Optional[List[str]] = None, src_lib_name: Optional[str] = None, dst_lib_name: Optional[str] = None) -> Tuple[bool, List[Tuple[str, str]]]:
-    """Merge symbols from source library into destination library.
+def merge_symbols(src_path: str, dst_path: str, overwrite: bool = False, symbol_filter: Optional[List[str]] = None, src_lib_name: Optional[str] = None, dst_lib_name: Optional[str] = None) -> Tuple[bool, List[Tuple[str, Symbol]]]:
+    """Merge symbols from source library into destination library using kiutils.
     
     Args:
         src_path: Path to source symbol library file
@@ -179,8 +125,11 @@ def merge_symbols(src_path: str, dst_path: str, overwrite: bool = False, symbol_
         dst_lib_name: Optional destination library name for footprint reference updates
     
     Returns:
-        Tuple of (success, list of (symbol_name, symbol_text) tuples for copied symbols)
+        Tuple of (success, list of (symbol_name, Symbol) tuples for copied symbols)
     """
+    if not KIUTILS_AVAILABLE:
+        raise ImportError("kiutils is not available. Cannot merge symbol libraries.")
+    
     print(f"\n=== Copying Symbols ===")
     print(f"Reading source library: {src_path}")
     
@@ -196,7 +145,7 @@ def merge_symbols(src_path: str, dst_path: str, overwrite: bool = False, symbol_
     # Filter symbols if filter is provided
     if symbol_filter:
         symbol_filter_set = set(symbol_filter)
-        src_symbols = [(name, text) for name, text in src_symbols if name in symbol_filter_set]
+        src_symbols = [(name, symbol) for name, symbol in src_symbols if name in symbol_filter_set]
         if not src_symbols:
             print(f"Error: None of the specified symbols found in source library")
             return False, []
@@ -204,57 +153,59 @@ def merge_symbols(src_path: str, dst_path: str, overwrite: bool = False, symbol_
     else:
         print(f"Found {len(src_symbols)} symbols in source library")
     
-    existing_symbols = []
-    existing_names = set()
+    # Load or create destination library
     if os.path.exists(dst_path):
-        existing_symbols = parse_symbol_library(dst_path)
-        existing_names = {name for name, _ in existing_symbols}
+        dst_lib = SymbolLib.from_file(dst_path)
+        existing_names = {symbol.entryName for symbol in dst_lib.symbols}
         print(f"Found {len(existing_names)} existing symbols in destination library")
+    else:
+        version, generator = get_or_create_library_header(dst_path)
+        dst_lib = SymbolLib(version=version, generator=generator)
+        existing_names = set()
+        print("Creating new destination library")
     
-    header = extract_library_header(dst_path)
-    symbols_dict = {name: text for name, text in existing_symbols}
+    symbols_dict = {symbol.entryName: symbol for symbol in dst_lib.symbols}
     skipped = []
     copied_symbols = []
     
     # Update footprint library references if library names provided
-    for name, text in src_symbols:
+    for name, symbol in src_symbols:
+        # Create a copy of the symbol to avoid modifying the original
+        symbol_copy = copy.deepcopy(symbol)
+        
         # Update footprint library references
         if src_lib_name and dst_lib_name:
-            text = update_symbol_footprint_library(text, src_lib_name, dst_lib_name)
+            symbol_copy = update_symbol_footprint_library(symbol_copy, src_lib_name, dst_lib_name)
         
         if name in existing_names:
             if overwrite:
                 print(f"  Overwriting existing symbol: {name}")
-                symbols_dict[name] = text
-                copied_symbols.append((name, text))
+                symbols_dict[name] = symbol_copy
+                copied_symbols.append((name, symbol_copy))
             else:
                 print(f"  Skipping existing symbol: {name} (use --overwrite to replace)")
                 skipped.append(name)
         else:
             print(f"  Adding new symbol: {name}")
-            symbols_dict[name] = text
-            copied_symbols.append((name, text))
+            symbols_dict[name] = symbol_copy
+            copied_symbols.append((name, symbol_copy))
     
     if len(symbols_dict) == len(existing_names) and not overwrite:
         print("No new symbols to add.")
         return False, []
     
-    print(f"\nWriting {len(symbols_dict)} symbols to destination library...")
+    # Update destination library with merged symbols
+    dst_lib.symbols = [symbols_dict[name] for name in sorted(symbols_dict.keys())]
+    
+    print(f"\nWriting {len(dst_lib.symbols)} symbols to destination library...")
     
     dst_dir = os.path.dirname(dst_path)
     if dst_dir:
         os.makedirs(dst_dir, exist_ok=True)
     
     try:
-        with open(dst_path, 'w', encoding='utf-8') as f:
-            f.write(f"({header}\n")
-            for name in sorted(symbols_dict.keys()):
-                text = symbols_dict[name]
-                indented = '\n'.join('\t' + line if line.strip() else line 
-                                    for line in text.split('\n'))
-                f.write(f"{indented}\n")
-            f.write(")\n")
-    except (IOError, OSError) as e:
+        dst_lib.to_file(dst_path)
+    except Exception as e:
         print(f"Error writing symbol library: {e}")
         return False, []
     
@@ -416,7 +367,7 @@ def copy_footprints(src_pretty: str, dst_pretty: str, overwrite: bool = False, f
         return len(errors) == 0, all_3d_paths, copied_footprint_files
 
 
-def find_related_footprints(symbols: List[Tuple[str, str]], pretty_dir: str) -> List[str]:
+def find_related_footprints(symbols: List[Tuple[str, Symbol]], pretty_dir: str) -> List[str]:
     """Find footprints related to the given symbols.
     
     Looks for footprints by:
@@ -432,9 +383,9 @@ def find_related_footprints(symbols: List[Tuple[str, str]], pretty_dir: str) -> 
     available_footprints = set(get_footprint_files(pretty_dir))
     related_footprints = set()
     
-    for symbol_name, symbol_text in symbols:
+    for symbol_name, symbol in symbols:
         # Extract footprint references from symbol
-        footprint_refs = extract_footprint_references(symbol_text)
+        footprint_refs = extract_footprint_references(symbol)
         for ref in footprint_refs:
             # Try exact match
             fp_name = ref + '.kicad_mod'
@@ -888,7 +839,7 @@ Examples:
         
         # Get all symbols (including ones that might already exist) to find footprints
         all_symbols = parse_symbol_library(symbol_file)
-        requested_symbols = [(name, text) for name, text in all_symbols if name in symbols_to_copy]
+        requested_symbols = [(name, symbol) for name, symbol in all_symbols if name in symbols_to_copy]
         
         if not requested_symbols:
             print("Error: None of the specified symbols found in source library.")

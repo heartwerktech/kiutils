@@ -1,0 +1,3 @@
+[submodule "kiutils"]
+	path = kiutils
+	url = https://github.com/mvnmgrx/kiutils.git
