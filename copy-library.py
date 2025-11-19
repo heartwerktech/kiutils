@@ -659,6 +659,242 @@ def copy_3d_models(src_dirs: List[str], dst_3d: str, model_paths: List[Tuple[str
     return len(errors) == 0, path_mapping
 
 
+def is_snapeda_directory(src_dir: str) -> bool:
+    """Check if a directory is a SnapEDA-style download directory.
+    
+    SnapEDA directories contain:
+    - One .kicad_sym file
+    - One or more .kicad_mod files
+    - One or more .step files
+    All in the same directory (not in .pretty or .3d subdirectories).
+    """
+    if not os.path.isdir(src_dir):
+        return False
+    
+    try:
+        items = os.listdir(src_dir)
+        has_sym = any(f.endswith('.kicad_sym') for f in items)
+        has_mod = any(f.endswith('.kicad_mod') for f in items)
+        has_step = any(f.endswith('.step') or f.endswith('.STEP') for f in items)
+        
+        # Check that it's NOT a standard KiCad library structure
+        has_pretty = any(os.path.isdir(os.path.join(src_dir, f)) and f.endswith('.pretty') for f in items)
+        has_3d_dir = any(os.path.isdir(os.path.join(src_dir, f)) and (f.endswith('.3d') or f == '3D') for f in items)
+        
+        # SnapEDA structure: has sym/mod/step files directly, but no .pretty or .3d directories
+        return has_sym and has_mod and has_step and not has_pretty and not has_3d_dir
+    except (IOError, OSError):
+        return False
+
+
+def find_snapeda_files(src_dir: str) -> Tuple[Optional[str], List[str], List[str]]:
+    """Find symbol, footprint, and 3D model files in a SnapEDA directory.
+    
+    Returns:
+        Tuple of (symbol_file, list of footprint files, list of 3D model files)
+    """
+    if not os.path.isdir(src_dir):
+        return None, [], []
+    
+    try:
+        items = os.listdir(src_dir)
+        symbol_file = None
+        footprint_files = []
+        step_files = []
+        
+        for item in items:
+            item_path = os.path.join(src_dir, item)
+            if item.endswith('.kicad_sym'):
+                symbol_file = item_path
+            elif item.endswith('.kicad_mod'):
+                footprint_files.append(item_path)
+            elif item.endswith('.step') or item.endswith('.STEP'):
+                step_files.append(item_path)
+        
+        return symbol_file, footprint_files, step_files
+    except (IOError, OSError):
+        return None, [], []
+
+
+def add_3d_model_to_footprint(footprint_path: str, step_file: str, relative_3d_path: str) -> bool:
+    """Add a 3D model reference to a footprint file.
+    
+    Args:
+        footprint_path: Path to footprint file to update
+        step_file: Path to the .step file (will extract basename)
+        relative_3d_path: Relative path from project root to 3D directory (e.g., "lib/hw-parts/hw-parts.3d")
+    
+    Returns:
+        True if file was updated, False otherwise
+    """
+    step_basename = os.path.basename(step_file)
+    model_path = f"${{KIPRJMOD}}/{relative_3d_path}/{step_basename}"
+    
+    try:
+        with open(footprint_path, 'r', encoding='utf-8') as f:
+            content = f.read()
+    except (IOError, OSError):
+        return False
+    
+    # Check if model reference already exists
+    if f'(model "{model_path}"' in content or f'(model "{step_basename}"' in content:
+        return False  # Already has a reference
+    
+    # Find the end of the footprint definition (before the closing parenthesis)
+    # We'll add the model reference before the last closing paren
+    lines = content.split('\n')
+    
+    # Find the last non-empty line that's not just whitespace
+    last_content_line = len(lines) - 1
+    while last_content_line >= 0 and not lines[last_content_line].strip():
+        last_content_line -= 1
+    
+    if last_content_line < 0:
+        return False
+    
+    # Insert model reference before the last closing paren
+    # Format: (model "${KIPRJMOD}/lib/hw-parts/hw-parts.3d/file.step")
+    indent = '  '  # Standard KiCad indentation
+    model_line = f'{indent}(model "{model_path}")'
+    
+    # Insert before the last line (which should be the closing paren)
+    lines.insert(last_content_line, model_line)
+    
+    try:
+        with open(footprint_path, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(lines))
+        return True
+    except (IOError, OSError):
+        return False
+
+
+def copy_from_snapeda(src_dir: str, target_dir: str, overwrite: bool = False, relative_3d_path: Optional[str] = None) -> bool:
+    """Copy symbols, footprints, and 3D models from a SnapEDA directory.
+    
+    Args:
+        src_dir: SnapEDA directory containing .kicad_sym, .kicad_mod, and .step files
+        target_dir: Target library directory (e.g., lib/hw-parts)
+        overwrite: Whether to overwrite existing files
+        relative_3d_path: Relative path from project root to 3D directory
+    
+    Returns:
+        True if successful, False otherwise
+    """
+    if not is_snapeda_directory(src_dir):
+        return False
+    
+    print(f"\n=== Detected SnapEDA Directory Structure ===")
+    print(f"Source: {src_dir}")
+    
+    symbol_file, footprint_files, step_files = find_snapeda_files(src_dir)
+    
+    if not symbol_file:
+        print("Error: No .kicad_sym file found in SnapEDA directory")
+        return False
+    
+    if not footprint_files:
+        print("Error: No .kicad_mod files found in SnapEDA directory")
+        return False
+    
+    if not step_files:
+        print("Warning: No .step files found in SnapEDA directory")
+    
+    # Setup target paths
+    target_symbol = os.path.join(target_dir, 'hw-parts.kicad_sym')
+    target_pretty = os.path.join(target_dir, 'hw-parts.pretty')
+    target_3d = os.path.join(target_dir, 'hw-parts.3d')
+    
+    # Calculate relative 3D path if not provided
+    if not relative_3d_path:
+        try:
+            cwd = os.getcwd()
+            relative_3d_path = os.path.relpath(target_3d, cwd)
+        except (ValueError, OSError):
+            relative_3d_path = "lib/hw-parts/hw-parts.3d"
+    
+    # Normalize path separators
+    relative_3d_path = relative_3d_path.replace('\\', '/')
+    
+    success = False
+    
+    # Extract library names for footprint reference updates
+    src_lib_name = extract_library_name(symbol_file)
+    dst_lib_name = extract_library_name(target_symbol)
+    
+    # 1. Copy symbols
+    print(f"\n=== Copying Symbols ===")
+    sym_success, copied_symbols = merge_symbols(symbol_file, target_symbol, overwrite, None, src_lib_name, dst_lib_name)
+    if sym_success:
+        success = True
+    
+    # 2. Copy footprints
+    print(f"\n=== Copying Footprints ===")
+    os.makedirs(target_pretty, exist_ok=True)
+    
+    copied_footprint_paths = []
+    for fp_src in footprint_files:
+        fp_basename = os.path.basename(fp_src)
+        fp_dst = os.path.join(target_pretty, fp_basename)
+        
+        if os.path.exists(fp_dst) and not overwrite:
+            print(f"  Skipping existing footprint: {fp_basename} (use --overwrite to replace)")
+            copied_footprint_paths.append(fp_dst)  # Still add to list for 3D model updates
+            continue
+        
+        try:
+            shutil.copy2(fp_src, fp_dst)
+            print(f"  Copied footprint: {fp_basename}")
+            copied_footprint_paths.append(fp_dst)
+            success = True
+        except Exception as e:
+            print(f"    Error copying {fp_basename}: {e}")
+    
+    # 3. Copy 3D models and update footprint references
+    if step_files:
+        print(f"\n=== Copying 3D Models ===")
+        os.makedirs(target_3d, exist_ok=True)
+        
+        # Map step files to footprints (try to match by name)
+        footprint_basenames = {os.path.basename(fp).replace('.kicad_mod', '') for fp in footprint_files}
+        
+        for step_src in step_files:
+            step_basename = os.path.basename(step_src)
+            step_dst = os.path.join(target_3d, step_basename)
+            
+            if os.path.exists(step_dst) and not overwrite:
+                print(f"  Skipping existing 3D model: {step_basename} (use --overwrite to replace)")
+            else:
+                try:
+                    shutil.copy2(step_src, step_dst)
+                    print(f"  Copied 3D model: {step_basename}")
+                    success = True
+                except Exception as e:
+                    print(f"    Error copying {step_basename}: {e}")
+                    continue
+            
+            # Try to add 3D model reference to related footprints
+            # Match by checking if step filename contains footprint name or vice versa
+            step_base = os.path.splitext(step_basename)[0]
+            matched = False
+            for fp_path in copied_footprint_paths:
+                fp_base = os.path.splitext(os.path.basename(fp_path))[0]
+                # Check if names are related (step name might be part of footprint name or vice versa)
+                if step_base in fp_base or fp_base in step_base or step_base.lower() == fp_base.lower():
+                    if add_3d_model_to_footprint(fp_path, step_basename, relative_3d_path):
+                        print(f"  Added 3D model reference to footprint: {os.path.basename(fp_path)}")
+                    matched = True
+                    break
+            
+            # Also try to match all step files to all footprints if no match found
+            # (sometimes SnapEDA uses different naming conventions)
+            if not matched and len(step_files) == 1 and len(copied_footprint_paths) == 1:
+                # One-to-one mapping: just add it
+                if add_3d_model_to_footprint(copied_footprint_paths[0], step_basename, relative_3d_path):
+                    print(f"  Added 3D model reference to footprint: {os.path.basename(copied_footprint_paths[0])}")
+    
+    return success
+
+
 def infer_library_paths(src_dir: str) -> Tuple[Optional[str], Optional[str], List[str]]:
     """Infer symbol, footprint, and 3D model paths from source directory."""
     symbol_file = None
@@ -694,6 +930,40 @@ def infer_library_paths(src_dir: str) -> Tuple[Optional[str], Optional[str], Lis
 def list_library_contents(src_dir: str) -> None:
     """List symbols, footprints, and 3D models found in the source library."""
     print(f"=== Listing Contents of: {src_dir} ===\n")
+    
+    # Check if this is a SnapEDA directory
+    if is_snapeda_directory(src_dir):
+        print("Detected SnapEDA directory structure\n")
+        symbol_file, footprint_files, step_files = find_snapeda_files(src_dir)
+        
+        # List symbols
+        if symbol_file and os.path.exists(symbol_file):
+            symbols = parse_symbol_library(symbol_file)
+            print(f"Symbols ({len(symbols)}):")
+            for name, _ in sorted(symbols):
+                print(f"  - {name}")
+            print()
+        else:
+            print("Symbols: None found\n")
+        
+        # List footprints
+        if footprint_files:
+            print(f"Footprints ({len(footprint_files)}):")
+            for fp in sorted([os.path.basename(f) for f in footprint_files]):
+                print(f"  - {fp}")
+            print()
+        else:
+            print("Footprints: None found\n")
+        
+        # List 3D models
+        if step_files:
+            print(f"3D Models ({len(step_files)}):")
+            for step in sorted([os.path.basename(f) for f in step_files]):
+                print(f"  - {step}")
+            print()
+        else:
+            print("3D Models: None found\n")
+        return
     
     symbol_file, pretty_dir, model_dirs = infer_library_paths(src_dir)
     
@@ -745,8 +1015,14 @@ Examples:
   # Copy everything from a source directory (defaults to lib/hw-parts)
   ./copy-library.py ~/dev/pcb/bay-pcb/parts
 
+  # Copy from SnapEDA directory (auto-detected)
+  ./copy-library.py lib/snapeda/TL3340AF160QG
+
   # List contents of source library
   ./copy-library.py ~/dev/pcb/bay-pcb/parts -l
+
+  # List contents of SnapEDA directory
+  ./copy-library.py lib/snapeda/TL3340AF160QG -l
 
   # Copy specific symbol and its related footprints and 3D models (positional)
   ./copy-library.py ~/dev/pcb/bay-pcb/parts Barrel_Jack_DC050-T
@@ -808,6 +1084,19 @@ Examples:
         return
     
     target_dir = os.path.abspath(args.target_dir or 'lib/hw-parts')
+    
+    # Check if this is a SnapEDA directory structure
+    if is_snapeda_directory(source_dir):
+        # Calculate relative path for 3D models (from project root)
+        relative_3d_path = os.path.join(args.target_dir or 'lib/hw-parts', 'hw-parts.3d').replace('\\', '/')
+        
+        success = copy_from_snapeda(source_dir, target_dir, args.overwrite, relative_3d_path)
+        if success:
+            print("\n=== Copy Complete ===")
+        else:
+            print("\nCopy failed or no items were copied.")
+            sys.exit(1)
+        return
     
     symbol_file, pretty_dir, model_dirs = infer_library_paths(source_dir)
     
