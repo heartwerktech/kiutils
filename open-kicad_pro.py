@@ -276,10 +276,14 @@ def main():
             print_help()
             sys.exit(0)
     cwd = Path.cwd()
-    projects = sorted(cwd.rglob("*.kicad_pro"))
+    projects = sorted([p for p in cwd.rglob("*.kicad_pro") if ".kiri" not in p.parts])
     
     if not projects:
         print(f"Error: No .kicad_pro file found recursively in {cwd}", file=sys.stderr)
+        try:
+            input("\nPress Enter to exit...\n")
+        except (EOFError, KeyboardInterrupt):
+            pass
         sys.exit(1)
     
     project_file = projects[0]
@@ -288,6 +292,10 @@ def main():
     # Check if project is already open
     if is_project_open(project_file):
         print(f"Project {project_file.name} is already open in KiCad.", file=sys.stderr)
+        try:
+            input("\nPress Enter to exit...")
+        except (EOFError, KeyboardInterrupt):
+            pass
         sys.exit(0)
     
     if len(projects) > 1:
@@ -307,6 +315,10 @@ def main():
     if not kicad_path:
         print("Error: KiCad executable not found.", file=sys.stderr)
         print("Please ensure KiCad is installed or add it to your PATH.", file=sys.stderr)
+        try:
+            input("\nPress Enter to exit...")
+        except (EOFError, KeyboardInterrupt):
+            pass
         sys.exit(1)
     
     try:
@@ -314,7 +326,17 @@ def main():
         subprocess.Popen([kicad_path, str(project_file)])
     except Exception as e:
         print(f"Error: Failed to launch KiCad: {e}", file=sys.stderr)
+        try:
+            input("\nPress Enter to exit...")
+        except (EOFError, KeyboardInterrupt):
+            pass
         sys.exit(1)
+    
+    # Wait for user to press Enter before exiting
+    try:
+        input("\nPress Enter to exit...")
+    except (EOFError, KeyboardInterrupt):
+        pass  # Handle Ctrl+C or EOF gracefully
 
 if __name__ == "__main__":
     main()
