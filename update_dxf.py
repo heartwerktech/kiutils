@@ -520,6 +520,7 @@ def parse_dxf_and_add_graphics(pcb_file: Path, dxf_file: Path, layer_name: str, 
     
     group_item = f'''\t(group ""
 \t\t(uuid "{group_uuid}")
+\t\t(locked yes)
 {members_text}
 \t)'''
     
