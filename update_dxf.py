@@ -116,15 +116,17 @@ def remove_edge_cuts_graphics(pcb_content: str) -> str:
     # They have (layer "Edge.Cuts") in them
     
     result = []
+    removed_uuids = set()  # Track UUIDs of removed items
     i = 0
     
     while i < len(pcb_content):
         # Look for graphics item start: (gr_line, (gr_arc, etc.
-        if i < len(pcb_content) - 1 and pcb_content[i:i+2] == '(gr':
-            # Check if it's a graphics item
-            match = re.match(r'\(gr_(line|arc|circle|poly|rect|curve)', pcb_content[i:])
+        # Check for any graphics item type
+        if i < len(pcb_content) - 3 and pcb_content[i] == '(' and pcb_content[i+1:i+3] == 'gr':
+            # Check if it's a graphics item - match (gr_ followed by word characters
+            match = re.match(r'\(gr_\w+', pcb_content[i:])
             if match:
-                # Find the matching closing parenthesis
+                # Find the matching closing parenthesis for the entire graphics item
                 end_pos = find_matching_paren(pcb_content, i)
                 if end_pos == -1:
                     # Malformed, skip this character
@@ -137,6 +139,7 @@ def remove_edge_cuts_graphics(pcb_content: str) -> str:
                 
                 # Check if it's on Edge.Cuts layer
                 # Handle various formats: (layer "Edge.Cuts"), (layer Edge.Cuts), etc.
+                # Use a more flexible pattern that handles whitespace and newlines
                 layer_patterns = [
                     r'\(layer\s+"Edge\.Cuts"\)',
                     r"\(layer\s+'Edge\.Cuts'\)",
@@ -144,11 +147,20 @@ def remove_edge_cuts_graphics(pcb_content: str) -> str:
                     r'\(layer\s+"Edge\.Cuts"',
                     r"\(layer\s+'Edge\.Cuts'",
                     r'\(layer\s+Edge\.Cuts',
+                    r'\(layer\s*"Edge\.Cuts"\)',
+                    r'\(layer\s*"Edge\.Cuts"',
+                    r'\(layer\s*Edge\.Cuts\)',
+                    r'\(layer\s*Edge\.Cuts',
                 ]
                 
-                is_edge_cuts = any(re.search(pattern, graphics_block) for pattern in layer_patterns)
+                # Check if any pattern matches (using DOTALL to handle newlines)
+                is_edge_cuts = any(re.search(pattern, graphics_block, re.DOTALL) for pattern in layer_patterns)
                 
                 if is_edge_cuts:
+                    # Extract UUID from this block for group cleanup
+                    uuid_match = re.search(r'\(uuid\s+"([^"]+)"\)', graphics_block)
+                    if uuid_match:
+                        removed_uuids.add(uuid_match.group(1))
                     # Skip this block (don't add it to result)
                     i = end_pos + 1
                     continue
@@ -161,7 +173,69 @@ def remove_edge_cuts_graphics(pcb_content: str) -> str:
         result.append(pcb_content[i])
         i += 1
     
-    return ''.join(result)
+    # Now clean up groups that reference removed Edge.Cuts items
+    cleaned_content = ''.join(result)
+    
+    if removed_uuids:
+        # Process groups to remove references to deleted UUIDs
+        result2 = []
+        i = 0
+        
+        while i < len(cleaned_content):
+            # Look for group definitions
+            if i < len(cleaned_content) - 5 and cleaned_content[i:i+6] == '(group':
+                # Find the matching closing parenthesis for the group
+                end_pos = find_matching_paren(cleaned_content, i)
+                if end_pos == -1:
+                    result2.append(cleaned_content[i])
+                    i += 1
+                    continue
+                
+                group_block = cleaned_content[i:end_pos + 1]
+                
+                # Extract all UUIDs from the members list
+                members_match = re.search(r'\(members\s+([^)]+)\)', group_block, re.DOTALL)
+                if members_match:
+                    members_text = members_match.group(1)
+                    # Extract all UUIDs
+                    member_uuids = re.findall(r'"([^"]+)"', members_text)
+                    
+                    # Filter out removed UUIDs
+                    remaining_uuids = [uuid for uuid in member_uuids if uuid not in removed_uuids]
+                    
+                    if len(remaining_uuids) == 0:
+                        # Group is now empty, remove it entirely
+                        i = end_pos + 1
+                        continue
+                    elif len(remaining_uuids) < len(member_uuids):
+                        # Some UUIDs were removed, update the group
+                        # Rebuild the members list with proper formatting (8 per line)
+                        members_lines = []
+                        members_per_line = 8
+                        for idx, uuid_val in enumerate(remaining_uuids):
+                            if idx % members_per_line == 0:
+                                members_lines.append('')
+                            members_lines[-1] += f' "{uuid_val}"'
+                        
+                        # Format members with proper indentation
+                        members_text = '\n\t\t\t'.join([line.strip() for line in members_lines if line.strip()])
+                        new_members = f'(members\n\t\t\t{members_text}\n\t\t)'
+                        group_block = re.sub(r'\(members\s+[^)]+\)', new_members, group_block, flags=re.DOTALL)
+                        result2.append(group_block)
+                        i = end_pos + 1
+                        continue
+                
+                # Keep the group as-is
+                result2.append(group_block)
+                i = end_pos + 1
+                continue
+            
+            result2.append(cleaned_content[i])
+            i += 1
+        
+        return ''.join(result2)
+    
+    return cleaned_content
 
 
 def find_kicad_python() -> str | None:
