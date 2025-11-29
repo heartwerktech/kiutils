@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """
-Update Edge.Cuts in KiCad PCB file by:
-1. Removing all existing Edge.Cuts graphics
-2. Importing Edge.Cuts.dxf file with 0.2mm line width
+Update DXF graphics in KiCad PCB file by:
+1. Removing all existing graphics on specified layers
+2. Importing DXF files (Edge.Cuts.dxf and User.Drawings.dxf) with 0.2mm line width
+3. Applying Y-axis flip and offset (220mm) to all imported graphics
+4. Grouping all imported items together
 """
 
 import sys
@@ -53,9 +55,9 @@ def setup_kicad_python_path():
             sys.path.insert(0, path)
 
 
-def find_dxf_file(start_dir: Path) -> Path | None:
-    """Find Edge.Cuts.dxf file in the current directory."""
-    dxf_file = start_dir / "Edge.Cuts.dxf"
+def find_dxf_file(start_dir: Path, filename: str) -> Path | None:
+    """Find DXF file with given filename in the current directory."""
+    dxf_file = start_dir / filename
     if dxf_file.exists():
         return dxf_file
     return None
@@ -110,10 +112,10 @@ def find_matching_paren(text: str, start_pos: int) -> int:
     return -1
 
 
-def remove_edge_cuts_graphics(pcb_content: str) -> str:
-    """Remove all graphics items on Edge.Cuts layer from PCB file content."""
-    # Edge.Cuts graphics can be: gr_line, gr_arc, gr_circle, gr_poly, gr_rect, gr_curve
-    # They have (layer "Edge.Cuts") in them
+def remove_layer_graphics(pcb_content: str, layer_name: str) -> str:
+    """Remove all graphics items on specified layer from PCB file content."""
+    # Graphics can be: gr_line, gr_arc, gr_circle, gr_poly, gr_rect, gr_curve
+    # They have (layer "LayerName") in them
     
     result = []
     removed_uuids = set()  # Track UUIDs of removed items
@@ -137,26 +139,28 @@ def remove_edge_cuts_graphics(pcb_content: str) -> str:
                 # Extract the graphics item block
                 graphics_block = pcb_content[i:end_pos + 1]
                 
-                # Check if it's on Edge.Cuts layer
-                # Handle various formats: (layer "Edge.Cuts"), (layer Edge.Cuts), etc.
+                # Check if it's on the specified layer
+                # Handle various formats: (layer "LayerName"), (layer LayerName), etc.
                 # Use a more flexible pattern that handles whitespace and newlines
+                # Escape special regex characters in layer name
+                layer_escaped = re.escape(layer_name)
                 layer_patterns = [
-                    r'\(layer\s+"Edge\.Cuts"\)',
-                    r"\(layer\s+'Edge\.Cuts'\)",
-                    r'\(layer\s+Edge\.Cuts\)',
-                    r'\(layer\s+"Edge\.Cuts"',
-                    r"\(layer\s+'Edge\.Cuts'",
-                    r'\(layer\s+Edge\.Cuts',
-                    r'\(layer\s*"Edge\.Cuts"\)',
-                    r'\(layer\s*"Edge\.Cuts"',
-                    r'\(layer\s*Edge\.Cuts\)',
-                    r'\(layer\s*Edge\.Cuts',
+                    rf'\(layer\s+"{layer_escaped}"\)',
+                    rf"\(layer\s+'{layer_escaped}'\)",
+                    rf'\(layer\s+{layer_escaped}\)',
+                    rf'\(layer\s+"{layer_escaped}"',
+                    rf"\(layer\s+'{layer_escaped}'",
+                    rf'\(layer\s+{layer_escaped}',
+                    rf'\(layer\s*"{layer_escaped}"\)',
+                    rf'\(layer\s*"{layer_escaped}"',
+                    rf'\(layer\s*{layer_escaped}\)',
+                    rf'\(layer\s*{layer_escaped}',
                 ]
                 
                 # Check if any pattern matches (using DOTALL to handle newlines)
-                is_edge_cuts = any(re.search(pattern, graphics_block, re.DOTALL) for pattern in layer_patterns)
+                is_target_layer = any(re.search(pattern, graphics_block, re.DOTALL) for pattern in layer_patterns)
                 
-                if is_edge_cuts:
+                if is_target_layer:
                     # Extract UUID from this block for group cleanup
                     uuid_match = re.search(r'\(uuid\s+"([^"]+)"\)', graphics_block)
                     if uuid_match:
@@ -173,7 +177,7 @@ def remove_edge_cuts_graphics(pcb_content: str) -> str:
         result.append(pcb_content[i])
         i += 1
     
-    # Now clean up groups that reference removed Edge.Cuts items
+    # Now clean up groups that reference removed items
     cleaned_content = ''.join(result)
     
     if removed_uuids:
@@ -272,7 +276,7 @@ def transform_y(y: float, y_offset: float = 220.0) -> float:
     return y_offset - y
 
 
-def parse_dxf_and_add_graphics(pcb_file: Path, dxf_file: Path, y_offset: float = 220.0) -> bool:
+def parse_dxf_and_add_graphics(pcb_file: Path, dxf_file: Path, layer_name: str, y_offset: float = 220.0) -> bool:
     """Parse DXF file and add graphics items directly to PCB file."""
     try:
         dxf_content = dxf_file.read_text(encoding='utf-8', errors='ignore')
@@ -328,7 +332,7 @@ def parse_dxf_and_add_graphics(pcb_file: Path, dxf_file: Path, y_offset: float =
 \t\t\t(width 0.2)
 \t\t\t(type default)
 \t\t)
-\t\t(layer "Edge.Cuts")
+\t\t(layer "{layer_name}")
 \t\t(uuid "{item_uuid}")
 \t)''')
         
@@ -391,7 +395,7 @@ def parse_dxf_and_add_graphics(pcb_file: Path, dxf_file: Path, y_offset: float =
 \t\t\t(width 0.2)
 \t\t\t(type default)
 \t\t)
-\t\t(layer "Edge.Cuts")
+\t\t(layer "{layer_name}")
 \t\t(uuid "{item_uuid}")
 \t)''')
         
@@ -426,7 +430,7 @@ def parse_dxf_and_add_graphics(pcb_file: Path, dxf_file: Path, y_offset: float =
 \t\t\t(width 0.2)
 \t\t\t(type default)
 \t\t)
-\t\t(layer "Edge.Cuts")
+\t\t(layer "{layer_name}")
 \t\t(uuid "{item_uuid}")
 \t)''')
         
@@ -474,7 +478,7 @@ def parse_dxf_and_add_graphics(pcb_file: Path, dxf_file: Path, y_offset: float =
 \t\t\t(width 0.2)
 \t\t\t(type default)
 \t\t)
-\t\t(layer "Edge.Cuts")
+\t\t(layer "{layer_name}")
 \t\t(uuid "{item_uuid}")
 \t)''')
                 # Close the polyline if needed
@@ -493,7 +497,7 @@ def parse_dxf_and_add_graphics(pcb_file: Path, dxf_file: Path, y_offset: float =
 \t\t\t(width 0.2)
 \t\t\t(type default)
 \t\t)
-\t\t(layer "Edge.Cuts")
+\t\t(layer "{layer_name}")
 \t\t(uuid "{item_uuid}")
 \t)''')
         
@@ -539,12 +543,14 @@ def parse_dxf_and_add_graphics(pcb_file: Path, dxf_file: Path, y_offset: float =
         return False
 
 
-def import_dxf_using_api(pcb_file: Path, dxf_file: Path) -> bool:
+def import_dxf_using_api(pcb_file: Path, dxf_file: Path, layer_name: str) -> bool:
     """Import DXF file using KiCad's Python API."""
     # First try using KiCad's bundled Python interpreter
     kicad_python = find_kicad_python()
     if kicad_python:
         # Create a temporary Python script to do the import
+        # Escape layer_name for use in Python string
+        layer_name_escaped = layer_name.replace('"', '\\"')
         script_content = f'''
 import sys
 import pcbnew
@@ -568,7 +574,13 @@ if board is None:
 # 0.2mm line width
 try:
     dxf_importer = pcbnew.DXF_IMPORT_PLUGIN(board)
-    dxf_importer.SetBrdLayer(pcbnew.Edge_Cuts)
+    # Map layer name to KiCad layer constant
+    layer_map = {{
+        "Edge.Cuts": pcbnew.Edge_Cuts,
+        "User.Drawings": pcbnew.Dwgs_User,
+    }}
+    layer_id = layer_map.get("{layer_name_escaped}", pcbnew.Edge_Cuts)
+    dxf_importer.SetBrdLayer(layer_id)
     dxf_importer.SetDefaultLineWidthMM(0.2)
     dxf_importer.ImportDXF(r"{dxf_file}")
 except Exception as e:
@@ -637,7 +649,12 @@ except Exception as e:
         # Parameters: board, dxf_file_path, scale, line_width, layer_id
         # 0.2mm line width
         line_width = pcbnew.FromMM(0.2)
-        layer_id = pcbnew.Edge_Cuts
+        # Map layer name to KiCad layer constant
+        layer_map = {
+            "Edge.Cuts": pcbnew.Edge_Cuts,
+            "User.Drawings": pcbnew.Dwgs_User,
+        }
+        layer_id = layer_map.get(layer_name, pcbnew.Edge_Cuts)
         
         try:
             pcbnew.ImportDXF(board, str(dxf_file), 1.0, line_width, layer_id)
@@ -663,18 +680,50 @@ except Exception as e:
         return False
 
 
+def process_dxf_import(pcb_file: Path, dxf_file: Path, layer_name: str, y_offset: float = 220.0) -> bool:
+    """Process a single DXF import: remove old graphics and import new ones."""
+    print(f"Processing {dxf_file.name} for {layer_name} layer...", file=sys.stderr)
+    
+    # Step 1: Remove all existing graphics on this layer
+    print(f"Removing existing {layer_name} graphics...", file=sys.stderr)
+    try:
+        pcb_content = pcb_file.read_text(encoding='utf-8')
+    except Exception as e:
+        print(f"Error reading PCB file: {e}", file=sys.stderr)
+        return False
+    
+    # Remove graphics on this layer
+    cleaned_content = remove_layer_graphics(pcb_content, layer_name)
+    
+    # Write back the cleaned content
+    try:
+        pcb_file.write_text(cleaned_content, encoding='utf-8')
+        print(f"Removed {layer_name} graphics from PCB file.", file=sys.stderr)
+    except Exception as e:
+        print(f"Error writing PCB file: {e}", file=sys.stderr)
+        return False
+    
+    # Step 2: Import DXF file
+    print(f"Importing {dxf_file} to {layer_name} layer with 0.2mm line width...", file=sys.stderr)
+    
+    # Try using KiCad API first, fallback to direct DXF parsing
+    if import_dxf_using_api(pcb_file, dxf_file, layer_name):
+        print(f"Successfully imported {dxf_file.name} using KiCad API.", file=sys.stderr)
+        return True
+    else:
+        print("KiCad API not available, using direct DXF parsing...", file=sys.stderr)
+        if parse_dxf_and_add_graphics(pcb_file, dxf_file, layer_name, y_offset=y_offset):
+            print(f"Successfully imported {dxf_file.name}.", file=sys.stderr)
+            return True
+        else:
+            print(f"Error: Failed to import {dxf_file.name}.", file=sys.stderr)
+            return False
+
+
 def main():
     """Main function."""
     # Get current directory
     current_dir = Path.cwd()
-    
-    # Find DXF file
-    dxf_file = find_dxf_file(current_dir)
-    if not dxf_file:
-        print(f"Error: Edge.Cuts.dxf not found in {current_dir}", file=sys.stderr)
-        sys.exit(1)
-    
-    print(f"Found DXF file: {dxf_file}", file=sys.stderr)
     
     # Find PCB file
     pcb_file = find_pcb_file(current_dir)
@@ -684,40 +733,42 @@ def main():
     
     print(f"Found PCB file: {pcb_file}", file=sys.stderr)
     
-    # Step 1: Remove all Edge.Cuts graphics from PCB file
-    print("Removing existing Edge.Cuts graphics...", file=sys.stderr)
-    try:
-        pcb_content = pcb_file.read_text(encoding='utf-8')
-    except Exception as e:
-        print(f"Error reading PCB file: {e}", file=sys.stderr)
-        sys.exit(1)
+    # Configuration for DXF imports
+    # Note: Layer names must match KiCad's internal layer names (not display names)
+    # "Dwgs.User" is the internal name for "User.Drawings" layer
+    dxf_configs = [
+        {
+            "filename": "Edge.Cuts.dxf",
+            "layer_name": "Edge.Cuts",
+            "y_offset": 220.0,
+        },
+        {
+            "filename": "User.Drawings.dxf",
+            "layer_name": "Dwgs.User",
+            "y_offset": 220.0,
+        },
+    ]
     
-    # Remove Edge.Cuts graphics
-    cleaned_content = remove_edge_cuts_graphics(pcb_content)
-    
-    # Write back the cleaned content
-    try:
-        pcb_file.write_text(cleaned_content, encoding='utf-8')
-        print("Removed Edge.Cuts graphics from PCB file.", file=sys.stderr)
-    except Exception as e:
-        print(f"Error writing PCB file: {e}", file=sys.stderr)
-        sys.exit(1)
-    
-    # Step 2: Import DXF file
-    print(f"Importing {dxf_file} to Edge.Cuts layer with 0.2mm line width...", file=sys.stderr)
-    
-    # Try using KiCad API first, fallback to direct DXF parsing
-    if import_dxf_using_api(pcb_file, dxf_file):
-        print("Successfully imported DXF file using KiCad API.", file=sys.stderr)
-        sys.exit(0)
-    else:
-        print("KiCad API not available, using direct DXF parsing...", file=sys.stderr)
-        if parse_dxf_and_add_graphics(pcb_file, dxf_file, y_offset=220.0):
-            print("Successfully imported DXF file.", file=sys.stderr)
-            sys.exit(0)
-        else:
-            print("Error: Failed to import DXF file.", file=sys.stderr)
+    # Process each DXF file
+    for config in dxf_configs:
+        dxf_file = find_dxf_file(current_dir, config["filename"])
+        if not dxf_file:
+            print(f"Warning: {config['filename']} not found, skipping...", file=sys.stderr)
+            continue
+        
+        print(f"Found DXF file: {dxf_file}", file=sys.stderr)
+        
+        if not process_dxf_import(
+            pcb_file,
+            dxf_file,
+            config["layer_name"],
+            y_offset=config["y_offset"]
+        ):
+            print(f"Error: Failed to process {config['filename']}", file=sys.stderr)
             sys.exit(1)
+    
+    print("All DXF imports completed successfully.", file=sys.stderr)
+    sys.exit(0)
 
 
 if __name__ == '__main__':
